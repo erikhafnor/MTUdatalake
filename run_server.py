@@ -2,7 +2,6 @@ import json
 from hl7_mllp_receiver import receive_hl7_messages
 from parsing import (
     parse_hl7_string,
-    send_to_questdb_ilp,
     hl7_timestamp_to_ns,
     safe_bitfield_key,
     ALL_BITFIELD_KEYS,
@@ -35,15 +34,6 @@ def handle_hl7_message(hl7_message):
         # Add all bitfield fields to fields dict
         for k, v in bitfield_values.items():
             fields[f"bitfield_{k}"] = v
-        send_to_questdb_ilp(
-            measurement="pdm_medical_device",
-            tags={
-                "variable_id": row['variable_id'],
-                "device_serial": row.get('device_serial', 'unknown')
-            },
-            fields=fields,
-            timestamp=ns_timestamp
-        )
     if DEBUG:  # for troubleshooting, print the parsed data
         print("=== PARSED DATA ===")
         print(data)

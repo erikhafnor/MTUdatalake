@@ -35,7 +35,7 @@ DEBUG = True
 
 # Remember the most recent device serial observed so that subsequent
 # messages without an explicit OBX 1913 value can still be tagged.
-LAST_DEVICE_SERIAL = None
+LAST_DEVICE_SERIAL = "unknown"
 
 def decode_bitfield(value, bitfield_map):
     try:
@@ -77,7 +77,7 @@ def process_hl7_message(lines):
     global LAST_DEVICE_SERIAL
     # First, find device type and serial number
     device_type = None
-    device_serial = LAST_DEVICE_SERIAL
+    device_serial = LAST_DEVICE_SERIAL or "unknown"
     for line in lines:
         if line.startswith('OBR'):
             fields = line.split('|')
@@ -188,25 +188,6 @@ def hl7_timestamp_to_ns(ts):
     # QuestDB expects nanoseconds since epoch
     return int(dt.timestamp() * 1_000_000_000)
 
-def send_to_questdb_ilp(measurement, tags, fields, timestamp=None, host='localhost', port=9009):
-    tag_str = ','.join(f"{k}={v}" for k, v in tags.items())
-    # Only include non-empty fields
-    field_str = ','.join(
-        f'{k}="{str(v).replace("\"", "\\\"")}"' if isinstance(v, str) and v != '' else f"{k}={v}"
-        for k, v in fields.items() if v not in [None, ""]
-    )
-    line = f"{measurement}"
-    if tag_str:
-        line += f",{tag_str}"
-    line += f" {field_str}"
-    if timestamp:
-        line += f" {timestamp}"
-    line += "\n"
-    if DEBUG:
-        print("ILP line:", line)  # Debug print
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.connect((host, port))
-        s.sendall(line.encode())
 
 ALL_BITFIELD_KEYS = set()
 for bf in [BITFIELD_801, BITFIELD_802, BITFIELD_803, BITFIELD_804]:
@@ -225,35 +206,3 @@ if __name__ == "__main__":
         for row in data:
             writer.writerow(row)
     print("Parsing complete. Output written to parsed_hl7.csv")
-    # Write to QuestDB via ILP (for live/streaming use-case)
-    for row in data:
-        # Convert HL7 timestamp to nanoseconds for QuestDB
-        ns_timestamp = hl7_timestamp_to_ns(row['timestamp'])
-        fields = {
-            "label": row['label'],
-            "value": row['value'],
-            "value_description": row.get('value_description', row['value']),
-            "unit": row['unit'],
-            "unit_short": row.get('unit_short', ""),  
-            "timestamp_str": row['timestamp'],
-        }
-        # Prepare all bitfield fields, default to False
-        bitfield_values = {safe_bitfield_key(k): False for k in ALL_BITFIELD_KEYS}
-        if row.get('bitfield_status'):
-            bitfield = json.loads(row['bitfield_status'])
-            for k, v in bitfield.items():
-                bitfield_values[safe_bitfield_key(k)] = v
-        # Add all bitfield fields to fields dict
-        for k, v in bitfield_values.items():
-            fields[f"bitfield_{k}"] = v
-        send_to_questdb_ilp(
-            measurement="pdm_medical_device",
-            tags={
-                "variable_id": row['variable_id'],
-                "device_serial": row.get('device_serial', 'unknown')
-            },
-            fields=fields,
-            timestamp=ns_timestamp
-        )
-    if DEBUG:  # for troubleshooting, print the parsed data
-        print("Data sent to QuestDB via ILP.")
