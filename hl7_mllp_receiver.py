@@ -34,27 +34,42 @@ def send_ack(conn, ack_message):
     conn.sendall(ack_bytes)
 
 def receive_hl7_messages(host='0.0.0.0', port=2554, callback=None):
+    import logging
+    logger = logging.getLogger(__name__)
+
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind((host, port))
         s.listen(1)
-        print(f"Listening for HL7 MLLP on {host}:{port}")
+        logger.info("Listening for HL7 MLLP on %s:%d", host, port)
         while True:
-            conn, addr = s.accept()
-            with conn:
-                buffer = b''
-                while True:
-                    data = conn.recv(4096)
-                    if not data:
-                        break
-                    buffer += data
-                    while MLLP_START in buffer and MLLP_END in buffer:
-                        start = buffer.index(MLLP_START) + 1
-                        end = buffer.index(MLLP_END)
-                        hl7_message = buffer[start:end].decode('utf-8')
-                        buffer = buffer[end+2:]
-                        if callback:
-                            callback(hl7_message)
-                        # --- ACK logic ---
-                        msg_id = extract_message_control_id(hl7_message)
-                        ack = build_ack(hl7_message, msg_id)
-                        send_ack(conn, ack)
+            try:
+                conn, addr = s.accept()
+                logger.info("Connection from %s", addr)
+                with conn:
+                    buffer = b''
+                    while True:
+                        data = conn.recv(4096)
+                        if not data:
+                            break
+                        buffer += data
+                        while MLLP_START in buffer and MLLP_END in buffer:
+                            start = buffer.index(MLLP_START) + 1
+                            end = buffer.index(MLLP_END)
+                            hl7_message = buffer[start:end].decode('utf-8')
+                            buffer = buffer[end+2:]
+                            try:
+                                if callback:
+                                    callback(hl7_message)
+                            except Exception:
+                                logger.exception("Error in message callback")
+                            # Always ACK even if callback failed, so Capsule
+                            # doesn't stall waiting and re-sends the message
+                            try:
+                                msg_id = extract_message_control_id(hl7_message)
+                                ack = build_ack(hl7_message, msg_id)
+                                send_ack(conn, ack)
+                            except Exception:
+                                logger.exception("Error sending ACK")
+            except Exception:
+                logger.exception("Connection error, waiting for next connection")
